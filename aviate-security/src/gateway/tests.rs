@@ -306,3 +306,64 @@ fn a_reboot_longer_than_the_skew_window_does_not_lock_out_the_operator() {
          accepted, not read as a wrong clock: {first:?}"
     );
 }
+
+#[test]
+fn idle_time_before_first_command_does_not_lock_out_synchronized_rtc_peer() {
+    let seed = 1_000_000_000u64;
+    let mut gw = two_peer_gateway(seed);
+
+    // An unauthorized/rejected first frame must not mutate gateway state.
+    assert!(matches!(
+        gw.admit(claim(mav(9, 9, 9), seed + 1, SystemCommand::Arm), 0),
+        Err(GatewayError::Auth(AuthError::UnauthorizedSource))
+    ));
+    // Replayed/implausibly-ahead frame must not lock in a bad anchor either.
+    assert!(matches!(
+        gw.admit(
+            claim(mav(1, 1, 5), seed + 100_000_000, SystemCommand::Arm),
+            65_000_000
+        ),
+        Err(GatewayError::Auth(
+            AuthError::CounterImplausiblyAhead { .. }
+        ))
+    ));
+
+    // Synchronized operator sends first command 65s (> max_skew = 60s) after boot.
+    let idle_us = 65_000_000u64;
+    let synced_counter = seed + idle_us / 10;
+    let ok = gw.admit(
+        claim(mav(1, 1, 5), synced_counter, SystemCommand::Arm),
+        idle_us,
+    );
+    assert!(
+        ok.is_ok(),
+        "synchronized peer must not be locked out after idle boot: {ok:?}"
+    );
+}
+
+#[test]
+fn stale_tracked_command_from_before_epoch_recovery_is_rejected() {
+    let seed = 1_000_000_000u64;
+    let mut gw = two_peer_gateway(seed);
+
+    // Accept one command at t = 0.
+    gw.admit(claim(mav(1, 1, 5), seed + 1, SystemCommand::Arm), 0)
+        .expect("initial arm admits");
+
+    // Link lost for 120s, then recovery advances epoch at t = 120s.
+    let recover_us = 120_000_000u64;
+    gw.begin_authority_epoch_at(recover_us);
+
+    // Old captured pre-recovery command (counter = seed + 2) arrives after recovery.
+    let stale = gw.admit(
+        claim(mav(1, 1, 5), seed + 2, SystemCommand::Disarm),
+        recover_us,
+    );
+    assert!(
+        matches!(
+            stale,
+            Err(GatewayError::Auth(AuthError::StaleNewStream { .. }))
+        ),
+        "stale pre-recovery command must not revive lapsed authority: {stale:?}"
+    );
+}

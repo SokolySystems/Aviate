@@ -364,15 +364,7 @@ where
     ///
     /// Returns the current arm refusal.
     pub fn check_arm_readiness(&self) -> Result<(), ArmError> {
-        if self.runner.kernel.state.init_state == InitState::Armed {
-            return Err(ArmError::AlreadyArmed);
-        }
-        if !self.runner.kernel.is_ready() {
-            return Err(ArmError::NotReady);
-        }
-        if !self.runner.kernel.state.faults.is_empty() {
-            return Err(ArmError::Faulted);
-        }
+        self.runner.kernel.check_arm_preconditions()?;
         aviate_runtime::ArmAuthorizer::authorize_arm(&self.arm_authorizer())
     }
 

@@ -39,6 +39,7 @@ struct FlightLoop {
     last_heartbeat: Instant,
     last_report: Instant,
     last_truth: Instant,
+    last_auto_arm_attempt: Option<Instant>,
     truth_sequence: u8,
     truth_forwarded: bool,
     was_connected: bool,
@@ -55,6 +56,7 @@ impl FlightLoop {
             last_heartbeat: now,
             last_report: now,
             last_truth: now,
+            last_auto_arm_attempt: None,
             truth_sequence: 0,
             truth_forwarded: false,
             was_connected: false,
@@ -109,11 +111,13 @@ impl FlightLoop {
                 1,
                 &mut buffer,
             ) {
-                self.note_first_truth();
-                self.truth_sequence = self.truth_sequence.wrapping_add(1);
                 if let Some(socket) = self.truth_tx.as_ref() {
-                    if let Err(error) = socket.send(&buffer[..length]) {
-                        log::debug!("sim-truth send failed: {error}");
+                    match socket.send(&buffer[..length]) {
+                        Ok(_) => {
+                            self.note_first_truth();
+                            self.truth_sequence = self.truth_sequence.wrapping_add(1);
+                        }
+                        Err(error) => log::debug!("sim-truth send failed: {error}"),
                     }
                 }
             }
@@ -163,12 +167,23 @@ impl FlightLoop {
         C: aviate_core::control::VehicleController,
         M: aviate_core::mixer::Mixer,
     {
+        if board.is_armed() {
+            self.armed = true;
+            return;
+        }
         let due = self
             .auto_arm
             .is_some_and(|delay| self.started.elapsed() >= delay);
         if self.armed || !board.is_ready() || !due {
             return;
         }
+        if self
+            .last_auto_arm_attempt
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(1))
+        {
+            return;
+        }
+        self.last_auto_arm_attempt = Some(Instant::now());
         match board.arm() {
             Ok(()) => {
                 log::info!("auto-armed");

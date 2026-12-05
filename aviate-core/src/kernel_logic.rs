@@ -3,19 +3,20 @@
 //! These are separated from `kernel.rs` so each file stays under the
 //! 500-line per-.rs limit. The `update()` method lives in `kernel_update.rs`.
 
-use crate::checks::{DegradationReason, PreArmFlags};
+use crate::checks::{PreArmFlags, TransitionFailure};
 use crate::control::{ConfigMode, ControlLawV1, VehicleController};
 use crate::ekf::Estimator;
 use crate::fault::FaultFlags;
 use crate::kernel::{AviateKernelImpl, InitState};
 use crate::kernel_types::{
-    ArmError, ChannelHealthV1, DegradationEvent, HealthReport, InitResult, TerminalCause,
-    TransitionError, CRITICAL_FAULTS,
+    ArmError, ChannelHealthV1, HealthReport, InitResult, TerminalCause, TransitionError,
+    CRITICAL_FAULTS,
 };
 use crate::mixer::{ActuatorSanitizer, Mixer};
 use crate::sensor::SensorSet;
 use crate::time::Timestamp;
 
+mod degradation;
 mod lifecycle;
 
 impl<E: Estimator, V: VehicleController, M: Mixer, S: ActuatorSanitizer>
@@ -225,80 +226,22 @@ impl<E: Estimator, V: VehicleController, M: Mixer, S: ActuatorSanitizer>
             return Err(ArmError::Faulted);
         }
 
-        // Reset checks for fresh convergence
+        // Reset transient flight state for fresh convergence
         self.state.checks.pre_arm.samples.reset();
         self.state.checks.in_flight.reset();
+        self.state.checks.transition.reset();
+        self.state.flight_phase.reset();
+        self.state.actuator_state = crate::mixer::ActuatorState::default();
+        self.state.fallback = crate::mixer::ActuatorFallbackState::default();
+        self.state.timing_stats.consecutive_violations = 0;
+        self.state.mode = ConfigMode::Hover;
+        self.state.control_law = ControlLawV1::Backup;
+        self.state.terminal_cause = TerminalCause::None;
+        self.pipeline.controller.reset(&mut self.state.controller);
 
         // Transition to PreArm
         self.state.init_state = InitState::PreArm;
         Ok(())
-    }
-
-    /// Handle degradation based on in-flight check trigger
-    ///
-    /// Updates control law based on the degradation reason.
-    /// Public for DO-178C MC/DC testing of all degradation paths.
-    pub fn handle_degradation(
-        &mut self,
-        reason: DegradationReason,
-        timestamp: Timestamp,
-    ) -> Option<DegradationEvent> {
-        if let Some(fault) = reason.latched_fault() {
-            self.state.faults.insert(fault);
-        }
-        let from = self.state.control_law;
-        let to = match reason {
-            // Total loss of attitude: no stable frame to descend in, so
-            // motors go to the safe pattern (last-ditch, LLR-FLT-202).
-            DegradationReason::AttitudeLost => ControlLawV1::Backup,
-            // Terminal failsafes that keep a stabilizable frame ride the
-            // vehicle down under the Descend/Land terminal (`Direct`)
-            // rather than cutting thrust. Command/datalink loss is a
-            // terminal failsafe by the same logic PX4 resolves it to
-            // Land: no uplink is coming, so land now under control.
-            DegradationReason::LandRequested => ControlLawV1::Direct,
-            DegradationReason::CommandTimeout => ControlLawV1::Direct,
-            DegradationReason::ImuDegraded => ControlLawV1::Alternate,
-            DegradationReason::PositionLost => ControlLawV1::Alternate,
-            DegradationReason::VelocityLost => ControlLawV1::Alternate,
-            DegradationReason::EnvelopeViolation => ControlLawV1::Alternate,
-            DegradationReason::BaroDegraded => ControlLawV1::Alternate,
-            DegradationReason::RcLost => ControlLawV1::Alternate,
-            DegradationReason::TimingViolation => ControlLawV1::Alternate,
-        };
-
-        // Only trigger if this is a degradation (worse state)
-        if to.severity() > from.severity() {
-            self.state.control_law = to;
-            // Record why a Direct terminal engaged: command-loss
-            // descents release when recency returns (LLR-FLT-209);
-            // a commanded land is latched for the flight.
-            self.state.terminal_cause = match (to, reason) {
-                (ControlLawV1::Direct, DegradationReason::CommandTimeout) => {
-                    TerminalCause::CommandLoss
-                }
-                (ControlLawV1::Direct, _) => TerminalCause::Commanded,
-                _ => TerminalCause::None,
-            };
-            // Reset controller persistent runtime state when entering a
-            // terminal law (Backup, or the Descend/Land terminal
-            // `Direct`). The terminal law's authority envelope and
-            // control objective differ from the prior law, so
-            // accumulated integrators / anti-windup / mode latches
-            // computed against the prior authority must not leak
-            // (LLR-CTL-101).
-            if to == ControlLawV1::Backup || to == ControlLawV1::Direct {
-                self.pipeline.controller.reset(&mut self.state.controller);
-            }
-            Some(DegradationEvent {
-                from,
-                to,
-                reason,
-                timestamp,
-            })
-        } else {
-            None
-        }
     }
 
     /// Request a configuration mode transition
@@ -313,6 +256,13 @@ impl<E: Estimator, V: VehicleController, M: Mixer, S: ActuatorSanitizer>
         // Cannot be in fault state
         if self.state.faults.intersects(CRITICAL_FAULTS) {
             return Err(TransitionError::InFaultState);
+        }
+
+        // Reject pseudo-states that cannot be targeted directly by a transition request
+        if matches!(to, ConfigMode::Transition | ConfigMode::Degraded) {
+            return Err(TransitionError::ChecksFailed(
+                TransitionFailure::UnsafeConditions,
+            ));
         }
 
         // Check if already transitioning (Transition mode is the transition state)

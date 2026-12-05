@@ -214,13 +214,20 @@ impl ImuDriver for FakeImu {
         // If health faults are active, still report data ready
         // (the error will come from read())
         #[cfg(feature = "xil-fault")]
-        if let Some(fault) = &self.fault {
+        if let Some(ref mut fault) = self.fault {
             match fault {
                 SensorFault::HealthDegraded | SensorFault::HealthFailed | SensorFault::NaN => {
                     return Ok(true);
                 }
-                SensorFault::Dropout { remaining_cycles } if *remaining_cycles > 0 => {
-                    return Ok(false);
+                SensorFault::Dropout { remaining_cycles } => {
+                    if *remaining_cycles > 0 {
+                        *remaining_cycles -= 1;
+                        if *remaining_cycles == 0 {
+                            self.fault = None;
+                        }
+                        return Ok(false);
+                    }
+                    self.fault = None;
                 }
                 _ => {}
             }
@@ -345,13 +352,20 @@ impl BaroDriver for FakeBaro {
 
     fn data_ready(&mut self) -> SensorResult<bool> {
         #[cfg(feature = "xil-fault")]
-        if let Some(fault) = &self.fault {
+        if let Some(ref mut fault) = self.fault {
             match fault {
                 SensorFault::HealthDegraded | SensorFault::HealthFailed | SensorFault::NaN => {
                     return Ok(true);
                 }
-                SensorFault::Dropout { remaining_cycles } if *remaining_cycles > 0 => {
-                    return Ok(false);
+                SensorFault::Dropout { remaining_cycles } => {
+                    if *remaining_cycles > 0 {
+                        *remaining_cycles -= 1;
+                        if *remaining_cycles == 0 {
+                            self.fault = None;
+                        }
+                        return Ok(false);
+                    }
+                    self.fault = None;
                 }
                 _ => {}
             }
@@ -476,13 +490,20 @@ impl MagDriver for FakeMag {
 
     fn data_ready(&mut self) -> SensorResult<bool> {
         #[cfg(feature = "xil-fault")]
-        if let Some(fault) = &self.fault {
+        if let Some(ref mut fault) = self.fault {
             match fault {
                 SensorFault::HealthDegraded | SensorFault::HealthFailed | SensorFault::NaN => {
                     return Ok(true);
                 }
-                SensorFault::Dropout { remaining_cycles } if *remaining_cycles > 0 => {
-                    return Ok(false);
+                SensorFault::Dropout { remaining_cycles } => {
+                    if *remaining_cycles > 0 {
+                        *remaining_cycles -= 1;
+                        if *remaining_cycles == 0 {
+                            self.fault = None;
+                        }
+                        return Ok(false);
+                    }
+                    self.fault = None;
                 }
                 _ => {}
             }
@@ -618,13 +639,20 @@ impl GnssDriver for FakeGnss {
 
     fn data_ready(&mut self) -> SensorResult<bool> {
         #[cfg(feature = "xil-fault")]
-        if let Some(fault) = &self.fault {
+        if let Some(ref mut fault) = self.fault {
             match fault {
                 SensorFault::HealthDegraded | SensorFault::HealthFailed | SensorFault::NaN => {
                     return Ok(true);
                 }
-                SensorFault::Dropout { remaining_cycles } if *remaining_cycles > 0 => {
-                    return Ok(false);
+                SensorFault::Dropout { remaining_cycles } => {
+                    if *remaining_cycles > 0 {
+                        *remaining_cycles -= 1;
+                        if *remaining_cycles == 0 {
+                            self.fault = None;
+                        }
+                        return Ok(false);
+                    }
+                    self.fault = None;
                 }
                 _ => {}
             }

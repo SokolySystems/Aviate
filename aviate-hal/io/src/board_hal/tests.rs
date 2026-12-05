@@ -295,3 +295,38 @@ fn clone_of_fake_board_hal_is_an_independent_snapshot() {
         assert!(!snapshot.mag().has_fault());
     }
 }
+
+#[cfg(feature = "xil-fault")]
+#[test]
+fn board_hal_dropout_expires_after_configured_cycles() {
+    let mut hal: FakeBoardHal = BoardHal::new(
+        FakeImu::new(),
+        FakeBaro::new(),
+        FakeMag::new(),
+        FakeGnss::new(),
+        MockTime(1000),
+        FakeActuator::new(),
+    );
+    hal.imu_mut()
+        .inject_fault(crate::fake::SensorFault::Dropout {
+            remaining_cycles: 3,
+        });
+
+    for _ in 0..3 {
+        hal.imu_mut().feed(RawImuReading {
+            accel: [0.0, 0.0, -9.81],
+            gyro: [0.0, 0.0, 0.0],
+            temperature: Some(25.0),
+        });
+        assert!(hal.read_imu().is_none());
+    }
+
+    // Cycle 4: dropout must have expired cleanly without getting wedged.
+    hal.imu_mut().feed(RawImuReading {
+        accel: [0.0, 0.0, -9.81],
+        gyro: [0.0, 0.0, 0.0],
+        temperature: Some(25.0),
+    });
+    assert!(hal.read_imu().is_some());
+    assert!(!hal.imu().has_fault());
+}

@@ -625,7 +625,10 @@ impl BoardStep for MicoAirBoard {
                         .checks
                         .pre_arm
                         // Throttle-low gate: collective below 1 % of max thrust (force domain).
-                        .update_throttle(flight_cmd.setpoint.collective_thrust < aviate_core::kernel_types::THROTTLE_LOW_MAX_COLLECTIVE);
+                        .update_throttle(
+                            flight_cmd.setpoint.collective_thrust
+                                < aviate_core::kernel_types::THROTTLE_LOW_MAX_COLLECTIVE,
+                        );
                 }
             }
         }
@@ -648,7 +651,7 @@ impl BoardStep for MicoAirBoard {
         }
 
         let sensors = self.sensor_cache.to_sensor_set();
-        if !self.kernel.is_ready() {
+        if !self.kernel.is_armed() {
             let ts = Timestamp {
                 ticks: tick_us,
                 source: TimeSource::Internal,
@@ -669,6 +672,9 @@ impl BoardStep for MicoAirBoard {
             &aviate_core::mixer::ActuatorState::default(),
             None,
         );
+        if !self.kernel.is_armed() {
+            self.board_hal.disarm();
+        }
         self.board_hal.write(&result.actuator);
         self.iteration = self.iteration.wrapping_add(1);
         // COV:EXCL_STOP
@@ -764,7 +770,10 @@ impl MicoAirBoard {
                     .checks
                     .pre_arm
                     // Throttle-low gate: collective below 1 % of max thrust (force domain).
-                    .update_throttle(cmd.setpoint.collective_thrust < aviate_core::kernel_types::THROTTLE_LOW_MAX_COLLECTIVE);
+                    .update_throttle(
+                        cmd.setpoint.collective_thrust
+                            < aviate_core::kernel_types::THROTTLE_LOW_MAX_COLLECTIVE,
+                    );
             }
             SystemCommand::Arm => {
                 if self.kernel.arm().is_ok() {

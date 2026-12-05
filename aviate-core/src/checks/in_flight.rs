@@ -248,51 +248,86 @@ impl InFlightStatus {
     /// Get the highest-priority degradation trigger, if any
     ///
     /// Returns the most critical missing flag that requires immediate response.
-    /// Priority order: Attitude > IMU > Position > Velocity > Command > Envelope
+    /// Ordered strictly by target control-law severity so a lower-severity
+    /// persistent loss (`Alternate`) never masks a higher-severity transition
+    /// (`Backup` or `Direct`): AttitudeLost > CommandTimeout > Alternate group.
     pub fn get_degradation_trigger(&self) -> Option<DegradationReason> {
         let missing = self.missing();
 
-        // Priority 1: Attitude lost is most critical
+        // Severity 3 (Backup): Attitude lost is most critical
         if missing.contains(InFlightFlags::ATTITUDE_VALID) {
             return Some(DegradationReason::AttitudeLost);
         }
 
-        // Priority 2: IMU degradation
-        if missing.contains(InFlightFlags::IMU_OK) {
-            return Some(DegradationReason::ImuDegraded);
-        }
-
-        // Priority 3: Position lost - affects position modes
-        if missing.contains(InFlightFlags::POSITION_VALID) {
-            return Some(DegradationReason::PositionLost);
-        }
-
-        // Priority 4: Velocity lost - affects velocity modes
-        if missing.contains(InFlightFlags::VELOCITY_VALID) {
-            return Some(DegradationReason::VelocityLost);
-        }
-
-        // Priority 5: Command timeout
+        // Severity 2 (Direct): Command timeout triggers controlled descent
         if missing.contains(InFlightFlags::COMMAND_RECENT) {
             return Some(DegradationReason::CommandTimeout);
         }
 
-        // Priority 6: Envelope violation
+        // Severity 1 (Alternate): IMU / position / velocity / envelope / baro / RC
+        if missing.contains(InFlightFlags::IMU_OK) {
+            return Some(DegradationReason::ImuDegraded);
+        }
+        if missing.contains(InFlightFlags::POSITION_VALID) {
+            return Some(DegradationReason::PositionLost);
+        }
+        if missing.contains(InFlightFlags::VELOCITY_VALID) {
+            return Some(DegradationReason::VelocityLost);
+        }
         if missing.contains(InFlightFlags::WITHIN_ENVELOPE) {
             return Some(DegradationReason::EnvelopeViolation);
         }
-
-        // Priority 7: Baro degradation
         if missing.contains(InFlightFlags::BARO_OK) {
             return Some(DegradationReason::BaroDegraded);
         }
-
-        // Priority 8: RC link lost
         if missing.contains(InFlightFlags::RC_AVAILABLE) {
             return Some(DegradationReason::RcLost);
         }
 
         None
+    }
+
+    /// Return all active degradation triggers ordered from highest to lowest
+    /// target control-law severity so the kernel can latch every concurrent
+    /// fault while always escalating to the highest required severity.
+    pub fn active_degradation_triggers(&self) -> [Option<DegradationReason>; 8] {
+        let missing = self.missing();
+        let mut triggers = [None; 8];
+        let mut idx = 0usize;
+        let checks = [
+            (
+                InFlightFlags::ATTITUDE_VALID,
+                DegradationReason::AttitudeLost,
+            ),
+            (
+                InFlightFlags::COMMAND_RECENT,
+                DegradationReason::CommandTimeout,
+            ),
+            (InFlightFlags::IMU_OK, DegradationReason::ImuDegraded),
+            (
+                InFlightFlags::POSITION_VALID,
+                DegradationReason::PositionLost,
+            ),
+            (
+                InFlightFlags::VELOCITY_VALID,
+                DegradationReason::VelocityLost,
+            ),
+            (
+                InFlightFlags::WITHIN_ENVELOPE,
+                DegradationReason::EnvelopeViolation,
+            ),
+            (InFlightFlags::BARO_OK, DegradationReason::BaroDegraded),
+            (InFlightFlags::RC_AVAILABLE, DegradationReason::RcLost),
+        ];
+        for (flag, reason) in checks {
+            if missing.contains(flag) {
+                if let Some(slot) = triggers.get_mut(idx) {
+                    *slot = Some(reason);
+                }
+                idx = idx.saturating_add(1);
+            }
+        }
+        triggers
     }
 
     /// Reset all flags (typically on disarm)
