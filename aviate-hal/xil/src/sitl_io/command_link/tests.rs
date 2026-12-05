@@ -257,3 +257,20 @@ fn every_instance_acknowledges_as_the_telemetry_system() {
     assert!(matches!(parsed.message, MavMessage::CommandAck(_)));
     assert_eq!(parsed.header.sysid, AVIATE_SYSTEM_ID);
 }
+
+#[test]
+fn emergency_terminate_is_not_overwritten_by_later_arm_or_disarm() {
+    let mut io = test_io();
+    let terminate = CommandLong {
+        param1: 0.0,
+        param2: aviate_link::mavlink::FORCE_ARM_DISARM_MAGIC,
+        ..arm_msg()
+    };
+    io.handle_command_long(terminate);
+    io.handle_command_long(arm_msg());
+
+    assert!(matches!(
+        io.recv_command(),
+        Some(SystemCommand::EmergencyTerminate)
+    ));
+}

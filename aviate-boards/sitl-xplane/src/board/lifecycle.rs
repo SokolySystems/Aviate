@@ -137,6 +137,17 @@ where
                 generation: self.session.generation,
             });
         }
+        let next_perturbation = self
+            .session
+            .perturbation
+            .clone()
+            .map(PerturbationEngine::new)
+            .transpose()
+            .map_err(|source| XPlaneResetError::Condition { source })?;
+        self.hil_backend
+            .request_reset()
+            .map_err(|source| XPlaneResetError::Transport { source })?;
+
         self.session.begin_reset();
         self.terminate();
         self.runner.reset_for_simulator_generation();
@@ -152,20 +163,11 @@ where
         self.runtime_failure = None;
         self.control_observations.clear();
         self.perturbation_failure = None;
-        self.perturbation = self
-            .session
-            .perturbation
-            .clone()
-            .map(PerturbationEngine::new)
-            .transpose()
-            .map_err(|source| XPlaneResetError::Condition { source })?;
+        self.perturbation = next_perturbation;
         self.artifact_failure
             .store(false, std::sync::atomic::Ordering::Release);
         self.sample_sequence = 0;
         self.last_answer_armed = None;
-        self.hil_backend
-            .request_reset()
-            .map_err(|source| XPlaneResetError::Transport { source })?;
         Ok(self.session.accept_reset_request())
     }
 

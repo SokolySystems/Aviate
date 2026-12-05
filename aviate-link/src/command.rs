@@ -88,6 +88,9 @@ impl SignatureMeta {
     /// as a verification failure; going through this accessor is what keeps
     /// a hostile `raw_frame_len` from panicking on an out-of-bounds slice.
     pub fn signed_message(&self) -> Option<&[u8]> {
+        if self.raw_frame_len > self.raw_frame.len() {
+            return None;
+        }
         let end = self
             .raw_frame_len
             .checked_sub(MAVLINK_SIGNATURE_TRAILER_LEN)?;
@@ -237,8 +240,16 @@ mod tests {
             Some(MAX_SIGNED_FRAME_SIZE - MAVLINK_SIGNATURE_TRAILER_LEN)
         );
 
-        // A hostile length whose coverage runs past the backing buffer must
-        // yield None rather than panic on an out-of-bounds slice.
+        // A hostile length whose coverage runs past the backing buffer (including
+        // the 301..=306 off-by-trailer range) must yield None without panic.
+        assert!(meta_with(MAX_SIGNED_FRAME_SIZE + 1)
+            .signed_message()
+            .is_none());
+        assert!(
+            meta_with(MAX_SIGNED_FRAME_SIZE + MAVLINK_SIGNATURE_TRAILER_LEN)
+                .signed_message()
+                .is_none()
+        );
         assert!(
             meta_with(MAX_SIGNED_FRAME_SIZE + MAVLINK_SIGNATURE_TRAILER_LEN + 1)
                 .signed_message()

@@ -21,7 +21,8 @@ use crate::types::{Meters, MetersPerSecond, Radians, RadiansPerSecond};
 /// The kernel will transition to InitState::Fault when any of these are detected.
 pub const CRITICAL_FAULTS: FaultFlags = FaultFlags::ALL_IMU_FAILED
     .union(FaultFlags::NUMERIC_ERROR)
-    .union(FaultFlags::ESTIMATOR_DIVERGED);
+    .union(FaultFlags::ESTIMATOR_DIVERGED)
+    .union(FaultFlags::ENUM_INVALID);
 
 /// Faults that only say a position fix is missing. A vehicle that can
 /// fly without a fix (a fixed wing on attitude, barometer and airspeed)
@@ -303,6 +304,11 @@ pub enum TerminalCause {
     /// Descend terminal engaged by an explicit land request — latched
     /// for the remainder of the armed flight.
     Commanded = 2,
+    /// Descend terminal engaged by command/datalink staleness after
+    /// an Alternate degradation was already active (or latched during
+    /// the descent) — releasing recency restores `Alternate` instead
+    /// of `Primary` so monotonicity holds (spec §21 invariant 5).
+    CommandLossFromAlternate = 3,
 }
 
 impl crate::replicable::Replicable for TerminalCause {
