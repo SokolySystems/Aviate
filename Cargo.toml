@@ -56,14 +56,14 @@ version = "0.1.3"
 # compilers; raise deliberately.
 rust-version = "1.95"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/luofang34/Aviate"
+repository = "https://github.com/SokolySystems/Aviate"
 
 [workspace.dependencies]
-# World models (luofang34/world, AGPL-3.0-or-later): no_std, libm only.
+# World models (SokolySystems/world, AGPL-3.0-or-later): no_std, libm only.
 # Pinned by rev so a build always links the reviewed model.
-world-core = { git = "https://github.com/luofang34/world", rev = "8f09edf87317bc4981d19d9a5258c9d863d1fb2c" }
-world-geomag = { git = "https://github.com/luofang34/world", rev = "8f09edf87317bc4981d19d9a5258c9d863d1fb2c" }
-world-atmosphere = { git = "https://github.com/luofang34/world", rev = "8f09edf87317bc4981d19d9a5258c9d863d1fb2c" }
+world-core = { git = "https://github.com/SokolySystems/world", rev = "039a4f03c805a839ce5acd1df244b516bef13ea6" }
+world-geomag = { git = "https://github.com/SokolySystems/world", rev = "039a4f03c805a839ce5acd1df244b516bef13ea6" }
+world-atmosphere = { git = "https://github.com/SokolySystems/world", rev = "039a4f03c805a839ce5acd1df244b516bef13ea6" }
 
 [workspace.metadata]
 description = "Aviate workspace — see docs/AVIATE_SPEC.md and docs/AVIATE_LANGUAGE_PROFILE.md for constraints."

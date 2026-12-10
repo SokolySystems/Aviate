@@ -716,7 +716,7 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: luofang34/Pilotage
+          repository: SokolySystems/Pilotage
           ref: ${{ env.PILOTAGE_REV }}
           path: pilotage
           persist-credentials: false
@@ -769,7 +769,7 @@ jobs:
         if: always()
         run: tail -n 200 sidecar.log || true
 
-  # Closed-loop XIL gates from `luofang34/Simulate` patched against the
+  # Closed-loop XIL gates from `SokolySystems/Simulate` patched against the
   # checked-out Aviate workspace: `sim-aviate` bridge/sensor/envelope
   # tests, `ironbird` Tier-0/1/2 JSBSim C172 and X500 flights, and
   # `sim-flight-chain` hosted guidance + Aviate + JSBSim C172 flights.
@@ -778,7 +778,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
-      SIMULATE_REV: 22f8e70bf607eacb871fd89683b8401d55833a24
+      SIMULATE_REV: f9b11ae372dfdf90b8f956375e7e02ba1bc9a9dd
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -787,9 +787,16 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: luofang34/Simulate
+          repository: SokolySystems/Simulate
           ref: ${{ env.SIMULATE_REV }}
           path: simulate
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: SokolySystems/world
+          ref: 039a4f03c805a839ce5acd1df244b516bef13ea6
+          path: world
           persist-credentials: false
 
       - name: Install protoc
@@ -804,7 +811,15 @@ jobs:
           workspaces: simulate
 
       - name: Patch Simulate to build against this Aviate checkout
-        run: ./simulate/scripts/use-local-siblings.sh Aviate="$GITHUB_WORKSPACE"
+        run: |
+          ./simulate/scripts/use-local-siblings.sh Aviate="$GITHUB_WORKSPACE" world="$GITHUB_WORKSPACE/world"
+          cat >> simulate/.cargo/config.toml <<EOF
+
+          [patch."https://github.com/SokolySystems/world"]
+          world-core = { path = "$GITHUB_WORKSPACE/world/crates/world-core" }
+          world-geomag = { path = "$GITHUB_WORKSPACE/world/crates/world-geomag" }
+          world-atmosphere = { path = "$GITHUB_WORKSPACE/world/crates/world-atmosphere" }
+          EOF
 
       - name: Verify Simulate resolves aviate-core from this checkout
         working-directory: simulate
