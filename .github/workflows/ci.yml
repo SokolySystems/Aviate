@@ -778,7 +778,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
-      SIMULATE_REV: f9b11ae372dfdf90b8f956375e7e02ba1bc9a9dd
+      SIMULATE_REV: b88cd7803aa2b49e2798ca26624e8d278e7ffc54
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -790,13 +790,6 @@ jobs:
           repository: SokolySystems/Simulate
           ref: ${{ env.SIMULATE_REV }}
           path: simulate
-          persist-credentials: false
-
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: SokolySystems/world
-          ref: 039a4f03c805a839ce5acd1df244b516bef13ea6
-          path: world
           persist-credentials: false
 
       - name: Install protoc
@@ -811,15 +804,7 @@ jobs:
           workspaces: simulate
 
       - name: Patch Simulate to build against this Aviate checkout
-        run: |
-          ./simulate/scripts/use-local-siblings.sh Aviate="$GITHUB_WORKSPACE" world="$GITHUB_WORKSPACE/world"
-          cat >> simulate/.cargo/config.toml <<EOF
-
-          [patch."https://github.com/SokolySystems/world"]
-          world-core = { path = "$GITHUB_WORKSPACE/world/crates/world-core" }
-          world-geomag = { path = "$GITHUB_WORKSPACE/world/crates/world-geomag" }
-          world-atmosphere = { path = "$GITHUB_WORKSPACE/world/crates/world-atmosphere" }
-          EOF
+        run: ./simulate/scripts/use-local-siblings.sh Aviate="$GITHUB_WORKSPACE"
 
       - name: Verify Simulate resolves aviate-core from this checkout
         working-directory: simulate
