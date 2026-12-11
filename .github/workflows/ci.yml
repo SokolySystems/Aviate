@@ -691,128 +691,46 @@ jobs:
       - name: cargo evidence check --mode=source
         run: cargo evidence check --mode=source
 
-  # The SITL missions, flown on pure-Rust JSBSim (`jsbsim` crate).
-  # Pilotage's JSBSim sidecar owns the physics and the simulation clock
-  # and runs unpaced: the lockstep with the flight controller, not wall
-  # time, sets the pace, so each mission takes seconds. Every
-  # gate=blocking mission in tests/missions/manifest.json must meet its
-  # reliability bar here; quarantined missions run visibly on main
-  # pushes and never fail the job.
+  # Direct in-process JSBSim closed-loop verification using `jsbsim-rs`.
+  # Exercises X500 missions (`tests/missions/manifest.json`) and C172S /
+  # X500 `DirectXilBoard` closed-loop regressions without an external
+  # sidecar process or cross-repo CI cycle.
   sitl_jsbsim:
-    name: SITL Missions (JSBSim X500)
+    name: JSBSim XIL (X500 Missions & C172S)
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    env:
-      # Pilotage commit whose sidecar this job flies against. A full
-      # commit, never a branch: the mission must not change under an
-      # unchanged Aviate tree. Moved deliberately, like a git dependency.
-      PILOTAGE_REV: 9296611ee3bab20b925092b63eda26dcce176135
-      SIDECAR_PORT: "4560"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: The Pilotage pin is a full commit
-        run: '[[ "$PILOTAGE_REV" =~ ^[0-9a-f]{40}$ ]]'
-
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: SokolySystems/Pilotage
-          ref: ${{ env.PILOTAGE_REV }}
-          path: pilotage
-          persist-credentials: false
-
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: sitl-jsbsim
-          workspaces: |
-            . -> target
-            pilotage/sim/jsbsim-sidecar -> pilotage/sim/jsbsim-sidecar/target
-
-      - name: Build the Rust JSBSim sidecar
-        run: cargo build --release --locked --manifest-path pilotage/sim/jsbsim-sidecar/Cargo.toml
+          workspaces: tests/jsbsim-xil -> tests/jsbsim-xil/target
 
       - name: Validate the mission manifest
         run: ./scripts/check_mission_manifest.py
 
-      - name: Build the mission harness
-        run: cargo build --release --locked -p aviate-app-sitl-jsbsim-x500 --bin sitl-jsbsim-missions
+      - name: Clippy checks for tests/jsbsim-xil
+        run: cargo clippy --locked --manifest-path tests/jsbsim-xil/Cargo.toml --all-targets -- -D warnings
 
-      # The sidecar spawns the X500 at the default SITL origin, the point
-      # GeoOrigin::DEFAULT states, and runs unpaced: the lockstep, not wall
-      # time, sets the pace. Each mission run starts a new session, so a
-      # new world.
-      - name: Start the JSBSim sidecar
-        run: |
-          pilotage/sim/jsbsim-sidecar/target/release/pilotage-jsbsim-sidecar \
-            --port "$SIDECAR_PORT" --aircraft x500 --engine rust \
-            --latitude-deg 47.3977419 --longitude-deg 8.5455938 --heading-deg 0 \
-            --site-elevation-m 488 --realtime-factor 0 > sidecar.log 2>&1 &
-          for _ in $(seq 1 100); do
-            if (exec 3<>"/dev/tcp/127.0.0.1/$SIDECAR_PORT") 2>/dev/null; then exit 0; fi
-            sleep 0.2
-          done
-          echo "::error::the sidecar never listened" >&2
-          exit 1
+      - name: Run X500 & C172S closed-loop JSBSim tests
+        run: cargo test --release --locked --manifest-path tests/jsbsim-xil/Cargo.toml
+
+      - name: Build the in-process JSBSim mission harness
+        run: cargo build --release --locked --manifest-path tests/jsbsim-xil/Cargo.toml --bin jsbsim-missions
 
       - name: Fly the blocking missions
-        run: target/release/sitl-jsbsim-missions blocking
+        run: tests/jsbsim-xil/target/release/jsbsim-missions blocking
 
       - name: Fly the quarantined missions (non-blocking)
         if: github.event_name == 'push'
         continue-on-error: true
-        run: target/release/sitl-jsbsim-missions quarantine
-
-      - name: Sidecar log
-        if: always()
-        run: tail -n 200 sidecar.log || true
-
-  # Closed-loop XIL gates from `SokolySystems/Simulate` patched against the
-  # checked-out Aviate workspace: `sim-aviate` bridge/sensor/envelope
-  # tests, `ironbird` Tier-0/1/2 JSBSim C172 and X500 flights, and
-  # `sim-flight-chain` hosted guidance + Aviate + JSBSim C172 flights.
-  simulate-gates:
-    name: Simulate XIL Gates (JSBSim C172 & X500)
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    env:
-      SIMULATE_REV: b88cd7803aa2b49e2798ca26624e8d278e7ffc54
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: The Simulate pin is a full commit
-        run: '[[ "$SIMULATE_REV" =~ ^[0-9a-f]{40}$ ]]'
-
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: SokolySystems/Simulate
-          ref: ${{ env.SIMULATE_REV }}
-          path: simulate
-          persist-credentials: false
-
-      - name: Install protoc
-        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: simulate-gates
-          workspaces: simulate
-
-      - name: Patch Simulate to build against this Aviate checkout
-        run: ./simulate/scripts/use-local-siblings.sh Aviate="$GITHUB_WORKSPACE"
-
-      - name: Verify Simulate resolves aviate-core from this checkout
-        working-directory: simulate
-        run: cargo tree -p sim-aviate -p sim-flight-chain | grep -Fq "$GITHUB_WORKSPACE/aviate-core"
-
-      - name: Run Simulate XIL gates (sim-aviate, ironbird, sim-flight-chain)
-        working-directory: simulate
-        run: cargo test --release -p sim-aviate -p ironbird -p sim-flight-chain
+        run: tests/jsbsim-xil/target/release/jsbsim-missions quarantine
 
   ci-success:
     name: CI Success
@@ -839,7 +757,6 @@ jobs:
       - build-release
       - evidence
       - sitl_jsbsim
-      - simulate-gates
     runs-on: ubuntu-latest
     steps:
       - name: Fail unless every blocking gate succeeded

@@ -45,6 +45,9 @@ exclude = [
     # checks them separately on the thumbv7em target.
     "aviate-hal/stm32h7",
     "aviate-boards/micoair-h743-v2",
+    # Standalone JSBSim XIL regression suite: pulls in lgpl jsbsim-rs (MSRV 1.99)
+    # strictly out of the parent workspace and env-flight build closure.
+    "tests/jsbsim-xil",
 ]
 resolver = "2"
 
