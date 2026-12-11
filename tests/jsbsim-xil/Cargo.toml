@@ -1,0 +1,43 @@
+[package]
+publish = false  # excluded XIL harness — not released to crates.io
+name = "aviate-jsbsim-xil"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.99"
+license = "LGPL-2.1-or-later"
+description = "Direct in-process jsbsim-rs closed-loop XIL harness and missions for Aviate (X500 & C172S)"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "jsbsim-missions"
+path = "src/bin/jsbsim_missions.rs"
+
+[dependencies]
+aviate-app-sitl-gazebo-x500-kernel = { path = "../../aviate-apps/sitl-gazebo-x500/kernel" }
+aviate-app-sitl-jsbsim-x500 = { path = "../../aviate-apps/sitl-jsbsim-x500" }
+aviate-config = { path = "../../aviate-config" }
+aviate-core = { path = "../../aviate-core", features = ["fw"] }
+aviate-hal-io = { path = "../../aviate-hal/io" }
+aviate-hal-xil = { path = "../../aviate-hal/xil" }
+aviate-runtime = { path = "../../aviate-runtime", features = ["env-sitl"] }
+aviate-xil-direct = { path = "../../aviate-hal/xil/direct" }
+jsbsim = { git = "https://github.com/luofang34/jsbsim-rs", rev = "ca376d63d1ba3453ad5ca97dd593aacb4d20b218" }
+world-core = { git = "https://github.com/SokolySystems/world", rev = "039a4f03c805a839ce5acd1df244b516bef13ea6" }
+log = "0.4"
+serde_json = "1"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "tracing-log", "ansi"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dev-dependencies]
+aviate-airframe-fixed-wing = { path = "../../aviate-airframes/fixed-wing" }
+
+[lints.clippy]
+panic = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
