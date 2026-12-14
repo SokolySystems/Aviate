@@ -24,7 +24,7 @@ aviate-hal-xil = { path = "../../aviate-hal/xil" }
 aviate-runtime = { path = "../../aviate-runtime", features = ["env-sitl"] }
 aviate-xil-direct = { path = "../../aviate-hal/xil/direct" }
 jsbsim = { git = "https://github.com/luofang34/jsbsim-rs", rev = "ca376d63d1ba3453ad5ca97dd593aacb4d20b218" }
-world-core = { git = "https://github.com/SokolySystems/world", rev = "039a4f03c805a839ce5acd1df244b516bef13ea6" }
+world-core = { git = "https://github.com/SokolySystems/world", rev = "0d59ae3e40f376cc54df8366f82800149d637a41" }
 log = "0.4"
 serde_json = "1"
 thiserror = "2"

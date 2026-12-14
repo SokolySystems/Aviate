@@ -64,9 +64,9 @@ repository = "https://github.com/SokolySystems/Aviate"
 [workspace.dependencies]
 # World models (SokolySystems/world, AGPL-3.0-or-later): no_std, libm only.
 # Pinned by rev so a build always links the reviewed model.
-world-core = { git = "https://github.com/SokolySystems/world", rev = "039a4f03c805a839ce5acd1df244b516bef13ea6" }
-world-geomag = { git = "https://github.com/SokolySystems/world", rev = "039a4f03c805a839ce5acd1df244b516bef13ea6" }
-world-atmosphere = { git = "https://github.com/SokolySystems/world", rev = "039a4f03c805a839ce5acd1df244b516bef13ea6" }
+world-core = { git = "https://github.com/SokolySystems/world", rev = "0d59ae3e40f376cc54df8366f82800149d637a41" }
+world-geomag = { git = "https://github.com/SokolySystems/world", rev = "0d59ae3e40f376cc54df8366f82800149d637a41" }
+world-atmosphere = { git = "https://github.com/SokolySystems/world", rev = "0d59ae3e40f376cc54df8366f82800149d637a41" }
 
 [workspace.metadata]
 description = "Aviate workspace — see docs/AVIATE_SPEC.md and docs/AVIATE_LANGUAGE_PROFILE.md for constraints."
