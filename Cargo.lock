@@ -2266,7 +2266,7 @@ checksum = "2ee1708bef14716a11bae175f579062d4554d95be2c6829f518df847b7b3fdd0"
 [[package]]
 name = "world-atmosphere"
 version = "0.1.0"
-source = "git+https://github.com/SokolySystems/world?rev=039a4f03c805a839ce5acd1df244b516bef13ea6#039a4f03c805a839ce5acd1df244b516bef13ea6"
+source = "git+https://github.com/SokolySystems/world?rev=0d59ae3e40f376cc54df8366f82800149d637a41#0d59ae3e40f376cc54df8366f82800149d637a41"
 dependencies = [
  "libm",
  "world-core",
@@ -2275,7 +2275,7 @@ dependencies = [
 [[package]]
 name = "world-core"
 version = "0.1.0"
-source = "git+https://github.com/SokolySystems/world?rev=039a4f03c805a839ce5acd1df244b516bef13ea6#039a4f03c805a839ce5acd1df244b516bef13ea6"
+source = "git+https://github.com/SokolySystems/world?rev=0d59ae3e40f376cc54df8366f82800149d637a41#0d59ae3e40f376cc54df8366f82800149d637a41"
 dependencies = [
  "libm",
 ]
@@ -2283,7 +2283,7 @@ dependencies = [
 [[package]]
 name = "world-geomag"
 version = "0.1.0"
-source = "git+https://github.com/SokolySystems/world?rev=039a4f03c805a839ce5acd1df244b516bef13ea6#039a4f03c805a839ce5acd1df244b516bef13ea6"
+source = "git+https://github.com/SokolySystems/world?rev=0d59ae3e40f376cc54df8366f82800149d637a41#0d59ae3e40f376cc54df8366f82800149d637a41"
 dependencies = [
  "libm",
  "world-core",
