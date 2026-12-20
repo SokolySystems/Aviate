@@ -151,15 +151,26 @@ pub struct CommandGateway {
     anti_replay: AntiReplayWindow,
     authority_epoch: u32,
     freshness: FreshnessConfig,
-    /// Local time at the first admission, against which elapsed time — and
-    /// therefore the plausible counter ceiling — is measured.
-    epoch_now_us: Option<u64>,
+    /// Monotonic local time [µs] at which `initial_trusted_counter` was sampled.
+    anchor_us: u64,
+    /// Optional minimum counter floor established on authority-epoch transitions.
+    epoch_floor: Option<u64>,
 }
 
 impl CommandGateway {
     /// Create a gateway with the given authorization policy and freshness
-    /// configuration, at authority epoch 0.
+    /// configuration, at authority epoch 0 (anchored at `now_us = 0`).
     pub fn new(source_policy: SourcePolicy, freshness: FreshnessConfig) -> Self {
+        Self::new_at(source_policy, freshness, 0)
+    }
+
+    /// Create a gateway whose `initial_trusted_counter` was sampled at
+    /// monotonic local timestamp `sampled_at_us`.
+    pub fn new_at(
+        source_policy: SourcePolicy,
+        freshness: FreshnessConfig,
+        sampled_at_us: u64,
+    ) -> Self {
         Self {
             source_policy,
             anti_replay: AntiReplayWindow::new(
@@ -168,32 +179,34 @@ impl CommandGateway {
             ),
             authority_epoch: 0,
             freshness,
-            epoch_now_us: None,
+            anchor_us: sampled_at_us,
+            epoch_floor: None,
         }
     }
 
-    /// The highest freshness counter local elapsed time can justify.
-    ///
-    /// `None` unless the seed came from a real-time clock — see
-    /// [`TrustedCounter`]. Anchored at the first admission rather than at
-    /// construction, so a gateway built long before the first command does
-    /// not hand out a ceiling inflated by idle time. Saturating
-    /// throughout: a monotonic clock cannot go backwards, but a wrapped or
-    /// bogus `now_us` must tighten the bound, never widen it.
-    fn plausible_ceiling(&mut self, now_us: u64) -> Option<u64> {
+    /// Current local counter implied by elapsed monotonic time since the RTC
+    /// sample (`None` unless `initial_trusted_counter` bounds the future).
+    fn local_counter_at(&self, now_us: u64) -> Option<u64> {
         if !self.freshness.initial_trusted_counter.bounds_the_future() {
             return None;
         }
-        let anchor = *self.epoch_now_us.get_or_insert(now_us);
-        let elapsed_us = now_us.saturating_sub(anchor);
+        let elapsed_us = now_us.saturating_sub(self.anchor_us);
         let elapsed_counts = elapsed_us / self.freshness.counter_tick_us.max(1);
         Some(
             self.freshness
                 .initial_trusted_counter
                 .value()
-                .saturating_add(elapsed_counts)
-                .saturating_add(self.freshness.max_skew),
+                .saturating_add(elapsed_counts),
         )
+    }
+
+    /// The highest freshness counter local elapsed time can justify.
+    ///
+    /// Pure read-only computation: rejected admissions never mutate state
+    /// and idle time before first contact never locks out synchronized peers.
+    fn plausible_ceiling(&self, now_us: u64) -> Option<u64> {
+        self.local_counter_at(now_us)
+            .map(|c| c.saturating_add(self.freshness.max_skew))
     }
 
     /// Admit an authenticated command: authorize its principal, commit
@@ -220,11 +233,22 @@ impl CommandGateway {
             .resolve(principal)
             .ok_or(AuthError::UnauthorizedSource)?;
 
-        // 2. Commit anti-replay on the (principal, counter). Only an
-        //    authentic AND authorized command may advance a counter.
+        // 2. Compute pure RTC time bounds and commit anti-replay only if valid.
+        let local_now = self.local_counter_at(now_us);
         let ceiling = self.plausible_ceiling(now_us);
-        self.anti_replay
-            .check_and_update(principal, command.counter(), ceiling)?;
+        let min_tracked = match (local_now, self.epoch_floor) {
+            (Some(c), Some(ef)) => Some(c.saturating_sub(self.freshness.max_skew).max(ef)),
+            (Some(c), None) => Some(c.saturating_sub(self.freshness.max_skew)),
+            (None, Some(ef)) => Some(ef),
+            (None, None) => None,
+        };
+        self.anti_replay.check_and_update_with_bounds(
+            principal,
+            command.counter(),
+            ceiling,
+            local_now,
+            min_tracked,
+        )?;
 
         // 3. Stamp trusted provenance and mint.
         let receipt = VerificationReceipt::new(
@@ -246,6 +270,17 @@ impl CommandGateway {
     /// command.
     pub fn begin_authority_epoch(&mut self) {
         self.authority_epoch = self.authority_epoch.wrapping_add(1);
+    }
+
+    /// Advance the authority epoch at `now_us`, anchoring a recovery
+    /// counter floor when an RTC is available so stale pre-loss frames
+    /// cannot be admitted under the new epoch.
+    pub fn begin_authority_epoch_at(&mut self, now_us: u64) {
+        self.authority_epoch = self.authority_epoch.wrapping_add(1);
+        if let Some(local_now) = self.local_counter_at(now_us) {
+            let floor = local_now.saturating_sub(self.freshness.max_skew);
+            self.epoch_floor = Some(self.epoch_floor.map_or(floor, |prev| prev.max(floor)));
+        }
     }
 
     /// Read-only diagnostic: the current authority epoch.

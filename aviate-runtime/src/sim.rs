@@ -28,6 +28,7 @@ mod geodetic;
 mod geomagnetic;
 mod lifecycle;
 mod step;
+mod sync;
 
 use log::{error, info, warn};
 

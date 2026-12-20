@@ -7,11 +7,12 @@
 //! flight-period teardown.
 
 use crate::checks::PreArmFlags;
-use crate::control::{ControlLawV1, VehicleController};
+use crate::control::{ConfigMode, ControlLawV1, VehicleController};
 use crate::ekf::Estimator;
 use crate::kernel::{AviateKernelImpl, InitState};
 use crate::kernel_types::{ArmError, DisarmError, TerminalCause};
-use crate::mixer::{ActuatorSanitizer, Mixer};
+use crate::mixer::{ActuatorFallbackState, ActuatorSanitizer, ActuatorState, Mixer};
+use crate::state::EstimateQuality;
 
 impl<E: Estimator, V: VehicleController, M: Mixer, S: ActuatorSanitizer>
     AviateKernelImpl<E, V, M, S>
@@ -20,7 +21,13 @@ impl<E: Estimator, V: VehicleController, M: Mixer, S: ActuatorSanitizer>
         self.state.init_state == InitState::Ready
     }
 
-    pub fn arm(&mut self) -> Result<(), ArmError> {
+    /// Return `true` while the kernel is in [`InitState::Armed`].
+    pub fn is_armed(&self) -> bool {
+        self.state.init_state == InitState::Armed
+    }
+
+    /// Check all live preconditions required to arm without mutating state.
+    pub fn check_arm_preconditions(&self) -> Result<(), ArmError> {
         if self.state.init_state == InitState::Armed {
             return Err(ArmError::AlreadyArmed);
         }
@@ -41,8 +48,45 @@ impl<E: Estimator, V: VehicleController, M: Mixer, S: ActuatorSanitizer>
         if !blocking.is_empty() {
             return Err(ArmError::Faulted);
         }
+        if self.state.init_state == InitState::Fault {
+            return Err(ArmError::InFaultState);
+        }
         if self.state.init_state != InitState::Ready {
             return Err(ArmError::NotReady);
+        }
+
+        // Verify live non-fault pre-arm conditions at the moment of arming,
+        // even if `init_step` did not run after reaching `Ready`.
+        let non_fault_required =
+            required - (PreArmFlags::NO_FAULTS | PreArmFlags::NO_FAULTS_BUT_FIX);
+        if !self
+            .state
+            .checks
+            .pre_arm
+            .current
+            .contains(non_fault_required)
+        {
+            return Err(ArmError::NotReady);
+        }
+        if required.contains(PreArmFlags::EKF_CONVERGED) {
+            let quality = self
+                .pipeline
+                .estimator
+                .estimate(&self.state.estimator)
+                .quality;
+            if matches!(quality, EstimateQuality::Unusable) {
+                return Err(ArmError::NotReady);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn arm(&mut self) -> Result<(), ArmError> {
+        if let Err(err) = self.check_arm_preconditions() {
+            if err == ArmError::NotReady && self.state.init_state == InitState::Ready {
+                self.state.init_state = InitState::PreArm;
+            }
+            return Err(err);
         }
 
         // Capture the datum this flight period's height is measured
@@ -51,6 +95,13 @@ impl<E: Estimator, V: VehicleController, M: Mixer, S: ActuatorSanitizer>
         // estimate the control loop does.
         let estimate = self.pipeline.estimator.estimate(&self.state.estimator);
         self.state.flight_phase.begin_flight_period(&estimate);
+
+        // Start every flight period from a clean transient baseline.
+        self.state.actuator_state = ActuatorState::default();
+        self.state.fallback = ActuatorFallbackState::default();
+        self.state.timing_stats.consecutive_violations = 0;
+        self.state.checks.transition.reset();
+        self.state.mode = ConfigMode::Hover;
 
         // Backup is the law of the disarmed state, not a degradation of
         // the next flight: a degradation that must outlive the flight
@@ -94,12 +145,23 @@ impl<E: Estimator, V: VehicleController, M: Mixer, S: ActuatorSanitizer>
 
     /// Shared tail of both paths: leave `Armed`, drop to the backup law,
     /// and invalidate everything accumulated during the flight period.
+    /// Never bypasses `InitState::Fault` or early power-on init stages.
     fn end_flight_period(&mut self) {
-        self.state.init_state = InitState::Disarmed;
+        if matches!(
+            self.state.init_state,
+            InitState::Armed | InitState::Ready | InitState::PreArm | InitState::Disarmed
+        ) {
+            self.state.init_state = InitState::Disarmed;
+        }
         self.state.control_law = ControlLawV1::Backup; // Was Frozen, now Backup
         self.state.terminal_cause = TerminalCause::None;
         self.state.checks.in_flight.reset();
+        self.state.checks.transition.reset();
         self.state.flight_phase.reset();
+        self.state.actuator_state = ActuatorState::default();
+        self.state.fallback = ActuatorFallbackState::default();
+        self.state.timing_stats.consecutive_violations = 0;
+        self.state.mode = ConfigMode::Hover;
         // Reset controller persistent runtime state — disarm
         // invalidates accumulated integrators / anti-windup / mode
         // latches the same way ground_reset does (LLR-CTL-101).

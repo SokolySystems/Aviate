@@ -47,18 +47,19 @@ impl SitlIO {
     ) {
         match message {
             MavMessage::SetAttitudeTarget(target) => {
-                self.gcs_addr = Some(source);
                 self.handle_set_attitude_target(target, source, header, frame);
             }
             MavMessage::SetPositionTargetLocalNed(target) => {
-                self.gcs_addr = Some(source);
                 self.handle_set_position_target(target, source, header, frame);
             }
             MavMessage::CommandLong(command) => {
+                self.pending_ack_addr = Some(source);
                 self.gcs_addr = Some(source);
                 self.handle_command_long(command);
             }
-            MavMessage::Heartbeat(_) => self.gcs_addr = Some(source),
+            MavMessage::Heartbeat(_) if self.gcs_addr.is_none() => {
+                self.gcs_addr = Some(source);
+            }
             _ => {}
         }
     }
@@ -81,6 +82,7 @@ impl SitlIO {
                 return;
             }
         };
+        self.gcs_addr = Some(source);
         command.sequence = u32::from(header.seq);
         let provenance = MavlinkCommandProvenance::new(
             &mut self.command_source_epochs,
@@ -114,6 +116,7 @@ impl SitlIO {
                 return;
             }
         };
+        self.gcs_addr = Some(source);
         command.sequence = u32::from(header.seq);
         let provenance = MavlinkCommandProvenance::new(
             &mut self.command_source_epochs,
@@ -173,12 +176,19 @@ impl SitlIO {
             return;
         }
         let forced = command.param2 == FORCE_ARM_DISARM_MAGIC;
+        if command.param1 == 0.0 && forced {
+            warn!("received emergency terminate command");
+            self.command = Some(SystemCommand::EmergencyTerminate);
+            return;
+        }
+        if matches!(self.command, Some(SystemCommand::EmergencyTerminate)) {
+            warn!("ignoring non-terminate command while EmergencyTerminate is queued");
+            self.send_command_ack(command.command, mav_result::DENIED, 0);
+            return;
+        }
         if command.param1 == 1.0 {
             info!("received Arm command");
             self.command = Some(SystemCommand::Arm);
-        } else if command.param1 == 0.0 && forced {
-            warn!("received emergency terminate command");
-            self.command = Some(SystemCommand::EmergencyTerminate);
         } else if command.param1 == 0.0 {
             info!("received Disarm command");
             self.command = Some(SystemCommand::Disarm);
@@ -197,7 +207,7 @@ impl SitlIO {
             target_system: 255,
             target_component: 0,
         };
-        if let Some(destination) = self.gcs_addr {
+        if let Some(destination) = self.pending_ack_addr.take().or(self.gcs_addr) {
             self.send_message_to(&MavMessage::CommandAck(acknowledgement), destination);
         } else {
             warn!("cannot send command acknowledgement without a GCS address");
@@ -247,6 +257,12 @@ impl SitlIO {
     /// Set the MAVLink system state.
     pub fn set_system_status(&mut self, status: MavState) {
         self.system_status = status as u8;
+    }
+
+    /// Return the current MAVLink `MAV_STATE` value advertised in `HEARTBEAT`.
+    #[must_use]
+    pub fn system_status(&self) -> u8 {
+        self.system_status
     }
 
     /// Set the `MAV_TYPE` advertised in `HEARTBEAT`, normally

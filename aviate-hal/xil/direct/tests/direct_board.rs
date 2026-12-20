@@ -342,3 +342,77 @@ fn command_ack_goes_back_to_the_sender_of_the_command() {
     assert_eq!(acks.len(), 1);
     assert_eq!((acks[0].2, acks[0].3), (255, 0));
 }
+
+#[test]
+fn direct_board_demotes_ready_on_high_throttle_and_disarms_hal_on_critical_fault() {
+    use aviate_core::types::NormalizedThrust;
+
+    let origin = test_origin();
+    let plant = QuadX500Plant::new_on_pad(origin);
+    let kernel = build_x500_kernel().expect("build X500 kernel");
+    let mut board = DirectXilBoard::new(kernel, test_config(DirectNoiseTier::Off, 0))
+        .expect("create DirectXilBoard");
+
+    let mut t_us = 0_u64;
+    for i in 0..400 {
+        let truth = plant.truth(t_us, 0, i);
+        let _ = board.step_truth(&truth);
+        t_us += 2_500;
+        if board.is_ready() {
+            break;
+        }
+    }
+    assert!(board.is_ready());
+
+    // Sending a full-throttle command while Ready must demote Ready -> PreArm
+    // and refuse the subsequent Arm command.
+    board.send_command(SystemCommand::FlightControl(Command {
+        mode: ControlMode::Attitude,
+        setpoint: Setpoint {
+            collective_thrust: NormalizedThrust(0.9),
+            ..Default::default()
+        },
+        config_mode_request: None,
+        sensor_overrides: None,
+        sequence: 1,
+        source: CommandSource::Pilot,
+    }));
+    board.send_command(SystemCommand::Arm);
+    let _ = board.step_truth(&plant.truth(t_us, 0, 401));
+    assert!(!board.is_armed(), "high throttle must block arming");
+
+    // Return throttle to low and re-converge to arm.
+    board.send_command(SystemCommand::FlightControl(Command {
+        mode: ControlMode::Attitude,
+        setpoint: Setpoint {
+            collective_thrust: NormalizedThrust(0.0),
+            ..Default::default()
+        },
+        config_mode_request: None,
+        sensor_overrides: None,
+        sequence: 2,
+        source: CommandSource::Pilot,
+    }));
+    t_us += 2_500;
+    let _ = board.step_truth(&plant.truth(t_us, 0, 402));
+    t_us += 2_500;
+    let _ = board.step_truth(&plant.truth(t_us, 0, 403));
+    assert!(board.is_ready());
+    board.send_command(SystemCommand::Arm);
+    t_us += 2_500;
+    let cmd = board.step_truth(&plant.truth(t_us, 0, 404));
+    assert!(cmd.armed && board.is_armed());
+
+    // Inject a critical numeric fault directly into the kernel state: the next
+    // step must disarm the DirectXilBoard actuator output cleanly.
+    board
+        .kernel_mut()
+        .state
+        .faults
+        .insert(aviate_core::fault::FaultFlags::NUMERIC_ERROR);
+    t_us += 2_500;
+    let post_fault = board.step_truth(&plant.truth(t_us, 0, 405));
+    assert!(!board.is_armed());
+    assert!(!post_fault.armed);
+    assert_eq!(post_fault.outputs, [0.0; 16]);
+}

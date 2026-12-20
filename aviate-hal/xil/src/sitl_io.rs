@@ -139,6 +139,8 @@ pub struct SitlIO {
 
     // GCS/client address (for responding to commands)
     gcs_addr: Option<std::net::SocketAddr>,
+    // Peer address associated with the currently queued discrete command ACK
+    pending_ack_addr: Option<std::net::SocketAddr>,
 
     // Statistics
     rx_count: u64,
@@ -184,6 +186,7 @@ impl SitlIO {
             command_source_epochs,
             last_heartbeat_us: 0,
             gcs_addr: None,
+            pending_ack_addr: None,
             rx_count: 0,
             tx_count: 0,
             actuator_cmd: None,
@@ -342,6 +345,7 @@ impl SitlIO {
         self.sensor_data = None;
         self.gps_data = None;
         self.command = None;
+        self.pending_ack_addr = None;
         self.flight_cmd = None;
         self.actuator_cmd = None;
         self.armed = false;

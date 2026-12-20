@@ -39,6 +39,10 @@ where
         self.kernel.ground_reset();
         self.kernel.state.checks.pre_arm.update_throttle(true);
         self.board_hal.disarm();
+        self.board_hal.actuator_mut().clear_status();
+        self.transport.set_armed(false);
+        self.transport
+            .set_system_status(aviate_link::mavlink::MavState::Boot);
         self.ingress = CommandIngress::<SystemCommand>::default();
         self.last_effective_command = default_command();
         self.last_controller_observation = Default::default();

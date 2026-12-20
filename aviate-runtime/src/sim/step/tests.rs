@@ -172,3 +172,102 @@ fn a_sim_clocked_step_runs_the_kernel_on_the_simulation_period() {
         );
     }
 }
+
+#[test]
+fn sitl_runner_demotes_ready_on_high_throttle_and_syncs_fault_and_disarm() {
+    use aviate_core::control::{Command, CommandSource, ControlMode, Setpoint};
+    use aviate_core::fault::FaultFlags;
+    use aviate_core::types::NormalizedThrust;
+    use aviate_core::InitState;
+    use aviate_link::mavlink::MavState;
+
+    let mut runner = runner();
+    runner
+        .board_hal
+        .gnss_mut()
+        .feed(aviate_hal_io::RawGnssReading {
+            fix: aviate_hal_io::GnssFix::ThreeD,
+            satellites: 10,
+            h_acc: 1.0,
+            v_acc: 1.5,
+            ..Default::default()
+        });
+    let full_sample = |t_us| {
+        still_sample(t_us).with_baro(SimBaroData {
+            pressure_pa: 101_325.0,
+            differential_pressure_pa: None,
+            pressure_altitude_m: None,
+            temperature_c: 20.0,
+        })
+    };
+    let sample = full_sample(1_000);
+    runner.kernel.state.checks.pre_arm.update_throttle(true);
+    for step in 1..=150u64 {
+        runner
+            .transport
+            .feed_sensor_packet(&full_sample(step * 2_500));
+        runner.step_sim(2_500);
+    }
+    assert!(runner.kernel.is_ready());
+
+    // Simulate a high-throttle check loss while Ready: step_sim still runs
+    // init_step because !is_armed(), demoting Ready -> PreArm.
+    runner.kernel.state.checks.pre_arm.update_throttle(false);
+    runner
+        .transport
+        .feed_sensor_packet(&full_sample(151 * 2_500));
+    runner.step_sim(2_500);
+    assert_eq!(runner.kernel.state.init_state, InitState::PreArm);
+
+    // Recover Ready, arm cleanly with retained setpoint, then inject a
+    // critical numeric fault during update(): board_hal and transport must
+    // disarm immediately and system_status must reach Critical.
+    runner.kernel.state.checks.pre_arm.update_throttle(true);
+    for step in 152..=155u64 {
+        runner
+            .transport
+            .feed_sensor_packet(&full_sample(step * 2_500));
+        runner.step_sim(2_500);
+    }
+    assert!(runner.kernel.is_ready());
+
+    let cmd = SystemCommand::FlightControl(Command {
+        mode: ControlMode::Attitude,
+        setpoint: Setpoint {
+            collective_thrust: NormalizedThrust(0.0),
+            ..Default::default()
+        },
+        config_mode_request: None,
+        sensor_overrides: None,
+        sequence: 1,
+        source: CommandSource::Pilot,
+    });
+    runner.ingress.receive(cmd, 155 * 2_500);
+    let _ = runner.enact_discrete(&SystemCommand::Arm, &super::AllowArm);
+    assert!(runner.is_armed());
+    assert!(runner.board_hal.is_armed());
+    assert!(runner.transport.is_armed());
+    assert_eq!(runner.transport.system_status(), MavState::Active as u8);
+
+    // Clear retained setpoint on disarm/terminate.
+    let _ = runner.enact_discrete(&SystemCommand::Disarm, &super::AllowArm);
+    assert!(runner.ingress.setpoint().is_none());
+
+    // Re-converge after disarm, re-arm, and inject critical fault in kernel.update().
+    for step in 156..=265u64 {
+        runner
+            .transport
+            .feed_sensor_packet(&full_sample(step * 2_500));
+        runner.step_sim(2_500);
+    }
+    assert!(runner.kernel.is_ready());
+    let _ = runner.enact_discrete(&SystemCommand::Arm, &super::AllowArm);
+    assert!(runner.is_armed());
+    runner.kernel.state.faults.insert(FaultFlags::NUMERIC_ERROR);
+    runner.transport.feed_sensor_packet(&sample);
+    runner.step_sim(2_500);
+    assert_eq!(runner.kernel.state.init_state, InitState::Fault);
+    assert!(!runner.board_hal.is_armed());
+    assert!(!runner.transport.is_armed());
+    assert_eq!(runner.transport.system_status(), MavState::Critical as u8);
+}

@@ -11,8 +11,9 @@ use super::{init_state_to_mav_state, AllowArm, ArmAuthorizer, SitlRunner};
 use crate::telemetry::TelemetrySnapshot;
 
 use aviate_core::hal::{ActuatorHal, SensorHal, SystemHal};
-use aviate_core::math::{Quaternion, Vector3};
+use aviate_core::math::Vector3;
 use aviate_core::mixer::ActuatorCmd;
+use aviate_core::sensor::SensorHealth;
 use aviate_core::time::TimeDelta;
 use aviate_core::types::{Meters, MetersPerSecond, Seconds};
 use aviate_core::ChannelId;
@@ -113,6 +114,7 @@ where
 
         // 1. Poll transport for incoming messages
         self.transport.poll();
+        self.adopt_generation_change();
 
         // 1b. Poll the fault command listener (if bound). Inbound
         //     `FaultCommand`s are applied to the fake sensors here,
@@ -164,7 +166,10 @@ where
         // engages (safe: zero-collective on the ground) and releases
         // on the first real setpoint per LLR-FLT-209. The old "anchor
         // freshness on arm" hack was exactly the #133 defect.
-        if let Some(received) = self.transport.recv_command_with_provenance() {
+        for _ in 0..4 {
+            let Some(received) = self.transport.recv_command_with_provenance() else {
+                break;
+            };
             let sys_cmd = received.command;
             let now_ticks = self.transport.now().ticks;
             if let SystemCommand::FlightControl(cmd) = &sys_cmd {
@@ -209,20 +214,18 @@ where
         // attitude transient that otherwise wrestles with the
         // closed-loop controller during takeoff and saturates
         // motors against an EKF that lags reality.
-        if !self.ekf_initialized
-            && self.sensor_cache.imu.is_some()
-            && self.sensor_cache.mag.is_some()
-        {
+        let imu_ok = self
+            .sensor_cache
+            .imu
+            .as_ref()
+            .is_some_and(|s| s.valid && s.health == SensorHealth::Good);
+        let mag_ok = self
+            .sensor_cache
+            .mag
+            .as_ref()
+            .is_some_and(|s| s.valid && s.health == SensorHealth::Good);
+        if (!self.ekf_initialized || !self.kernel.state.estimator.initialized) && imu_ok && mag_ok {
             info!("Initializing EKF with sensor data");
-            // TRIAD-style: roll & pitch come from the gravity
-            // vector (specific force at rest), yaw from the mag
-            // heading after tilt compensation. Seeding yaw to zero
-            // and letting the mag pull it later confuses the
-            // Kalman update — the correction routes through the
-            // attitude/gyro-bias correlation block, builds a
-            // phantom gyro bias, and the predict step then
-            // integrates a phantom yaw rate that physically yaws
-            // the vehicle once the cascade is closed.
             let init_quat = {
                 let imu = self
                     .sensor_cache
@@ -236,7 +239,7 @@ where
                     .as_ref()
                     .map(|s| s.value)
                     .unwrap_or_default();
-                triad_init_quat(
+                super::sync::triad_init_quat(
                     [imu.accel[0].0, imu.accel[1].0, imu.accel[2].0],
                     [mag.field_ut[0].0, mag.field_ut[1].0, mag.field_ut[2].0],
                     self.geomagnetic.declination(),
@@ -254,10 +257,11 @@ where
             self.ekf_initialized = true;
         }
 
-        // 6. Run init state machine
+        // 6. Run init state machine whenever not armed (including Ready so
+        //    pre-arm loss demotes Ready -> PreArm, without mutating while Armed).
         let mut sensors = self.sensor_cache.to_sensor_set();
         sensors.geomagnetic = self.geomagnetic.reference();
-        if !self.kernel.is_ready() {
+        if !self.is_armed() {
             let ts = self.transport.now();
             let prev_state = self.kernel.state.init_state;
             self.kernel.init_step(&sensors, ts);
@@ -285,6 +289,7 @@ where
             Some(aviate_hal_io::SystemCommand::FlightControl(c)) => c.clone(),
             _ => crate::sim::default_command(),
         };
+        let state_before_update = self.kernel.state.init_state;
         let result = self.kernel.update(
             ChannelId(0),
             time_delta,
@@ -294,6 +299,7 @@ where
             &aviate_core::mixer::ActuatorState::default(),
             None,
         );
+        self.sync_post_update_state(state_before_update);
         self.last_effective_command = result.effective_command.clone();
         self.last_controller_observation = result.controller_observation;
         let actuator_cmd = result.actuator.clone();
@@ -376,6 +382,10 @@ where
                 self.kernel.terminate();
                 self.board_hal.disarm();
                 self.transport.set_armed(false);
+                self.transport
+                    .set_system_status(init_state_to_mav_state(self.kernel.state.init_state));
+                self.ingress.clear();
+                self.last_command_provenance = None;
                 Some(CommandOutcome::Accepted)
             }
             SystemCommand::FlightControl(_) => None,
@@ -398,6 +408,8 @@ where
                 // Only arm HAL and transport if kernel arm succeeded
                 self.board_hal.arm();
                 self.transport.set_armed(true);
+                self.transport
+                    .set_system_status(init_state_to_mav_state(self.kernel.state.init_state));
                 CommandOutcome::Accepted
             }
             Err(error) => {
@@ -418,6 +430,10 @@ where
                 // Disarm through BoardHal and notify transport
                 self.board_hal.disarm();
                 self.transport.set_armed(false);
+                self.transport
+                    .set_system_status(init_state_to_mav_state(self.kernel.state.init_state));
+                self.ingress.clear();
+                self.last_command_provenance = None;
                 CommandOutcome::Accepted
             }
             Err(error) => {
@@ -428,61 +444,6 @@ where
             }
         }
     }
-}
-
-/// Seed the EKF attitude quaternion from a single body-frame
-/// accelerometer + magnetometer sample (TRIAD).
-///
-/// The accel vector at rest points opposite to NED gravity, so it
-/// fixes roll and pitch. The mag vector resolves the remaining
-/// rotation about the gravity axis (yaw). Seeding all three angles
-/// at init avoids the cold-start scenario where a mag update on a
-/// stationary vehicle routes its correction through the
-/// attitude/gyro-bias covariance block and produces a phantom
-/// gyro bias — which the predict step then integrates into real
-/// vehicle motion once the rate loop is closed.
-fn triad_init_quat(accel_body: [f32; 3], mag_body: [f32; 3], declination: f32) -> Quaternion {
-    use aviate_core::math::Vector3 as V3;
-    let ax = accel_body[0];
-    let ay = accel_body[1];
-    let az = accel_body[2];
-    let a_mag = (ax * ax + ay * ay + az * az).sqrt();
-    if !(a_mag.is_finite()) || a_mag < 1.0 {
-        return Quaternion::IDENTITY;
-    }
-    let mx = mag_body[0];
-    let my = mag_body[1];
-    let mz = mag_body[2];
-    let m_mag = (mx * mx + my * my + mz * mz).sqrt();
-    if !(m_mag.is_finite()) || m_mag < 1.0 {
-        return Quaternion::IDENTITY;
-    }
-
-    // Roll and pitch from the at-rest specific force (FRD body, NED
-    // world: the accelerometer reads the reaction against gravity).
-    let roll = (-ay).atan2(-az);
-    let pitch = ax.atan2((ay * ay + az * az).sqrt());
-
-    // Yaw uses the SAME tilt-compensated formulation as the in-flight
-    // mag update (`update_mag_state`), by construction: an initializer
-    // with its own north-vector geometry can disagree with the update
-    // path by a large angle in a steep-inclination field, and the
-    // filter then spends its first tens of seconds slowly reconciling
-    // the two — with the cascade closed, that reconciliation is a
-    // physical yaw excursion on the runway.
-    let (sin_r, cos_r) = (roll.sin(), roll.cos());
-    let (sin_p, cos_p) = (pitch.sin(), pitch.cos());
-    let mag_n_level = cos_p * mx + sin_p * sin_r * my + sin_p * cos_r * mz;
-    let mag_e_level = cos_r * my - sin_r * mz;
-    // The same true-north reference as the update: magnetic heading
-    // plus the declination.
-    let yaw = (-mag_e_level).atan2(mag_n_level) + declination;
-
-    // q = Rz(yaw) · Ry(pitch) · Rx(roll), body FRD → world NED.
-    let qz = Quaternion::from_axis_angle(V3::new(0.0, 0.0, 1.0), yaw);
-    let qy = Quaternion::from_axis_angle(V3::new(0.0, 1.0, 0.0), pitch);
-    let qx = Quaternion::from_axis_angle(V3::new(1.0, 0.0, 0.0), roll);
-    qz.mul(&qy).mul(&qx)
 }
 
 #[cfg(test)]

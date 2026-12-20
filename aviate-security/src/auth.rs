@@ -79,16 +79,22 @@ impl<K: KeyStore, C: CryptoEngine> SignedAuth<K, C> {
             purpose: KeyPurpose::Command,
         };
         let key = self.keystore.load_key(selector)?;
+        if key.len() < 16 {
+            return Err(AuthError::InvalidSignature);
+        }
 
         // MAVLink 2 signing: SHA-256 over `key ‖ signed bytes` (the
         // keyed-prefix construction, NOT HMAC), truncated to 48 bits.
         let mut computed = [0u8; 32];
-        self.crypto.sign(
+        let written = self.crypto.sign(
             CryptoAlgo::Sha256KeyedPrefix,
             key,
             signed_bytes,
             &mut computed,
         )?;
+        if written < expected_sig.len() {
+            return Err(AuthError::InvalidSignature);
+        }
 
         // Constant-time comparison of the 48-bit truncation.
         let diff = computed[..6]
@@ -109,6 +115,7 @@ impl<K: KeyStore, C: CryptoEngine> SignedAuth<K, C> {
 mod tests {
     use super::*;
     use crate::test_support::{correct_sig, signed_auth, signed_meta};
+    use aviate_hal_io::security::CryptoError;
     use aviate_link::command::MAX_SIGNED_FRAME_SIZE;
 
     #[test]
@@ -169,6 +176,55 @@ mod tests {
         };
         assert!(matches!(
             auth.verify_frame(&meta),
+            Err(AuthError::InvalidSignature)
+        ));
+    }
+
+    #[test]
+    fn empty_key_or_short_crypto_output_is_rejected() {
+        struct EmptyKeyStore;
+        impl KeyStore for EmptyKeyStore {
+            fn load_key(&self, _selector: KeySelector) -> Result<&[u8], CryptoError> {
+                Ok(&[])
+            }
+        }
+        struct ShortCrypto;
+        impl CryptoEngine for ShortCrypto {
+            fn algo(&self) -> CryptoAlgo {
+                CryptoAlgo::Sha256KeyedPrefix
+            }
+            fn verify(
+                &mut self,
+                _algo: CryptoAlgo,
+                _key: &[u8],
+                _msg: &[u8],
+                _tag: &[u8],
+            ) -> Result<(), CryptoError> {
+                Err(CryptoError::UnsupportedAlgo)
+            }
+            fn sign(
+                &mut self,
+                _algo: CryptoAlgo,
+                _key: &[u8],
+                _msg: &[u8],
+                out: &mut [u8],
+            ) -> Result<usize, CryptoError> {
+                out[..2].fill(0);
+                Ok(2)
+            }
+        }
+        let msg = [0x10u8; 8];
+        let meta = signed_meta(1, 1, 5, 1000, &msg, [0u8; 6]);
+
+        let mut empty_key_auth = SignedAuth::new(EmptyKeyStore, crate::test_support::MockCrypto);
+        assert!(matches!(
+            empty_key_auth.verify_frame(&meta),
+            Err(AuthError::InvalidSignature)
+        ));
+
+        let mut short_sig_auth = SignedAuth::new(crate::test_support::MockKeyStore, ShortCrypto);
+        assert!(matches!(
+            short_sig_auth.verify_frame(&meta),
             Err(AuthError::InvalidSignature)
         ));
     }

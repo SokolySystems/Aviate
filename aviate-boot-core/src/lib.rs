@@ -192,6 +192,25 @@ impl<C, L, Dly, Upd, App: AppBackend> AppBackend for CombinedBackend<C, L, Dly, 
     }
 }
 
+/// Clear persistent crash/DFU latches and run the visual crash indication
+/// before entering update mode.
+#[cfg(feature = "software-dfu")]
+fn prepare_crash_dfu_entry<B: BootBackend>(backend: &mut B) {
+    // Clear persistent DFU/crash latches before blinking so a reset during
+    // blinking or after DFU flashing cannot trap the next boot in DFU.
+    backend.clear_crash_detected();
+    backend.clear_bootloader_request();
+    // 3 quick purple blinks (red+blue) to indicate crash recovery
+    for _ in 0..3 {
+        backend.set_red(true);
+        backend.set_blue(true);
+        backend.delay_ms(200);
+        backend.set_red(false);
+        backend.set_blue(false);
+        backend.delay_ms(200);
+    }
+}
+
 /// Bootloader state machine (MCU-agnostic)
 /// Priority: crash > explicit bootloader request > app validation > jump or DFU
 ///
@@ -205,16 +224,7 @@ pub fn boot_sequence<B: BootBackend>(mut backend: B, app_start: u32) -> ! {
     // 1. Crash detected → indicate + enter update mode (only with software-dfu feature)
     #[cfg(feature = "software-dfu")]
     if _flags.crash_detected {
-        // 3 quick purple blinks (red+blue) to indicate crash recovery
-        for _ in 0..3 {
-            backend.set_red(true);
-            backend.set_blue(true);
-            backend.delay_ms(200);
-            backend.set_red(false);
-            backend.set_blue(false);
-            backend.delay_ms(200);
-        }
-        backend.clear_crash_detected();
+        prepare_crash_dfu_entry(&mut backend);
         backend.enter_update_mode(); // Never returns
     }
 
@@ -236,4 +246,87 @@ pub fn boot_sequence<B: BootBackend>(mut backend: B, app_start: u32) -> ! {
 
     // 4. No valid app - enter update mode
     backend.enter_update_mode();
+}
+
+#[cfg(all(test, feature = "software-dfu"))]
+mod tests {
+    use super::*;
+
+    struct MockBoot {
+        flags: BootFlags,
+        clear_order: [u8; 4],
+        clear_len: usize,
+    }
+
+    impl StatusLeds for MockBoot {
+        fn set_red(&mut self, _on: bool) {}
+        fn set_green(&mut self, _on: bool) {}
+        fn set_blue(&mut self, _on: bool) {}
+    }
+
+    impl CrashBackend for MockBoot {
+        fn load_flags(&self) -> BootFlags {
+            self.flags
+        }
+        fn store_flags(&mut self, flags: BootFlags) {
+            self.flags = flags;
+        }
+        fn clear_crash_detected(&mut self) {
+            self.flags.crash_detected = false;
+            self.clear_order[self.clear_len] = 1;
+            self.clear_len += 1;
+        }
+        fn clear_bootloader_request(&mut self) {
+            self.flags.want_bootloader = false;
+            self.clear_order[self.clear_len] = 2;
+            self.clear_len += 1;
+        }
+        fn boot_reason(&self) -> BootReason {
+            BootReason::Software
+        }
+    }
+
+    impl AppBackend for MockBoot {
+        fn validate_app(&self, _app_start: u32) -> bool {
+            true
+        }
+        unsafe fn jump_to_app(&self, _app_start: u32) -> ! {
+            loop {
+                core::hint::spin_loop();
+            }
+        }
+    }
+
+    impl Delay for MockBoot {
+        fn delay_ms(&mut self, _ms: u32) {
+            // Confirm both persistent latches were cleared BEFORE blinking delays run.
+            assert!(!self.flags.crash_detected);
+            assert!(!self.flags.want_bootloader);
+        }
+    }
+
+    impl UpdateBackend for MockBoot {
+        fn enter_update_mode(&mut self) -> ! {
+            loop {
+                core::hint::spin_loop();
+            }
+        }
+    }
+
+    #[test]
+    fn crash_recovery_clears_both_crash_and_bootloader_latches_before_blinking() {
+        let mut mock = MockBoot {
+            flags: BootFlags {
+                crash_detected: true,
+                want_bootloader: true,
+                firmware_ok: false,
+            },
+            clear_order: [0; 4],
+            clear_len: 0,
+        };
+        prepare_crash_dfu_entry(&mut mock);
+        assert!(!mock.flags.crash_detected);
+        assert!(!mock.flags.want_bootloader);
+        assert_eq!(mock.clear_order[..mock.clear_len], [1, 2]);
+    }
 }

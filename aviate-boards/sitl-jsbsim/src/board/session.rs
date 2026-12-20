@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use aviate_core::control::Command;
 use aviate_core::hal::{ActuatorHal, SystemHal};
-use aviate_core::{ArmError, DisarmError, InitState};
+use aviate_core::{ArmError, DisarmError};
 use aviate_hal_xil::{
     BackendStatus, FaultAck, FaultCommand, FaultController, FaultSensors, ResetGeneration,
     SimulatorLifecycle, VehicleState,
@@ -93,16 +93,7 @@ where
     ///
     /// The current arm refusal.
     pub fn check_arm_readiness(&self) -> Result<(), ArmError> {
-        if self.runner.kernel.state.init_state == InitState::Armed {
-            return Err(ArmError::AlreadyArmed);
-        }
-        if !self.runner.kernel.is_ready() {
-            return Err(ArmError::NotReady);
-        }
-        if !self.runner.kernel.state.faults.is_empty() {
-            return Err(ArmError::Faulted);
-        }
-        Ok(())
+        self.runner.kernel.check_arm_preconditions()
     }
 
     /// Disarm the flight controller.

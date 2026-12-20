@@ -83,6 +83,13 @@ impl<C: ClassifyCommand> CommandIngress<C> {
         self.setpoint.as_ref()
     }
 
+    /// Clear any retained setpoint so a ended flight period cannot leak
+    /// into a subsequent re-arm.
+    pub fn clear(&mut self) {
+        self.setpoint = None;
+        self.setpoint_rx_us = None;
+    }
+
     /// Age of the last setpoint-class receive \[ms\]; `u32::MAX`
     /// before the first. Discrete receives never refresh this — that
     /// is the #133 contract.
@@ -133,5 +140,9 @@ mod tests {
         ing.receive(Fake::Set(8), 2_000_000);
         assert_eq!(ing.setpoint_age_ms(2_100_000), 100);
         assert!(matches!(ing.setpoint(), Some(Fake::Set(8))));
+
+        ing.clear();
+        assert!(ing.setpoint().is_none());
+        assert_eq!(ing.setpoint_age_ms(2_100_000), u32::MAX);
     }
 }

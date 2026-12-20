@@ -156,6 +156,25 @@ impl AntiReplayWindow {
         counter: u64,
         plausible_ceiling: Option<u64>,
     ) -> AuthResult<()> {
+        self.check_and_update_with_bounds(principal, counter, plausible_ceiling, None, None)
+    }
+
+    /// Check whether `counter` is valid for `principal` under optional
+    /// dynamic RTC freshness bounds and update the window.
+    ///
+    /// - `plausible_ceiling`: upper bound above which counters are rejected.
+    /// - `dynamic_floor`: optional receiver-clock floor (merged with static
+    ///   `freshness_floor` via `.max`) for first-frame freshness of unseen streams.
+    /// - `min_tracked_counter`: optional lower freshness bound enforced even
+    ///   on already-tracked principals (e.g. RTC window and epoch recovery boundary).
+    pub fn check_and_update_with_bounds(
+        &mut self,
+        principal: Principal,
+        counter: u64,
+        plausible_ceiling: Option<u64>,
+        dynamic_floor: Option<u64>,
+        min_tracked_counter: Option<u64>,
+    ) -> AuthResult<()> {
         // A forward bound, when the caller can derive one. It is `None`
         // unless the seed came from a real-time clock: a persisted
         // high-water mark is a lower bound on "now" with unknown lag —
@@ -170,6 +189,14 @@ impl AntiReplayWindow {
         }
 
         if let Some(idx) = self.find(principal) {
+            if let Some(min_counter) = min_tracked_counter {
+                if counter < min_counter {
+                    return Err(AuthError::StaleNewStream {
+                        counter,
+                        local_counter: min_counter,
+                    });
+                }
+            }
             let slot = match self.slots.get_mut(idx).and_then(Option::as_mut) {
                 Some(slot) => slot,
                 None => return Err(AuthError::ReplayAttack),
@@ -187,13 +214,14 @@ impl AntiReplayWindow {
         if counter == 0 {
             return Err(AuthError::ReplayAttack);
         }
-        // ...and no more than `new_stream_max_age` behind the trusted local
-        // counter — otherwise a reboot (which empties the slots) would
-        // accept any previously captured frame as a "new" stream.
-        if counter < self.freshness_floor.saturating_sub(self.new_stream_max_age) {
+        // ...and no more than `new_stream_max_age` behind the effective
+        // trusted local floor — otherwise a reboot (or long idle uptime)
+        // would accept a previously captured frame as a "new" stream.
+        let effective_floor = self.freshness_floor.max(dynamic_floor.unwrap_or(0));
+        if counter < effective_floor.saturating_sub(self.new_stream_max_age) {
             return Err(AuthError::StaleNewStream {
                 counter,
-                local_counter: self.freshness_floor,
+                local_counter: effective_floor,
             });
         }
 

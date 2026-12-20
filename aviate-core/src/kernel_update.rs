@@ -3,7 +3,6 @@
 //! Isolated in its own file so the per-cycle control loop stays within
 //! the 500-line per-.rs limit and is easy to locate at review time.
 
-use crate::checks::DegradationReason;
 use crate::control::runtime::ControllerRuntimeState;
 use crate::control::{
     AuthorityProfile, Command, CommandSource, ControlLawV1, ControlMode, ModeEntryDecision,
@@ -14,7 +13,7 @@ use crate::fault::FaultFlags;
 use crate::kernel::{AviateKernelImpl, InitState};
 use crate::kernel_types::{
     ChannelHealthV1, ChannelId, ChannelStatus, ConfigTransitionState, CrossChannelData,
-    CycleTiming, EnvelopeMargin, TerminalCause, UpdateResult, TIMING_VIOLATION_THRESHOLD,
+    CycleTiming, EnvelopeMargin, UpdateResult,
 };
 use crate::mixer::{ActuatorCmd, ActuatorSanitizer, ActuatorState, Mixer, SanitizeReport};
 use crate::sensor::SensorSet;
@@ -80,6 +79,7 @@ impl<E: Estimator, V: VehicleController, M: Mixer, S: ActuatorSanitizer>
         // On failure: set ENUM_INVALID fault and force safe output.
         if !command.validate_enums() {
             self.state.faults.insert(FaultFlags::ENUM_INVALID);
+            self.check_critical_faults();
             return UpdateResult {
                 effective_command: safe_effective_command(command.sequence),
                 controller_observation: Default::default(),
@@ -278,40 +278,12 @@ impl<E: Estimator, V: VehicleController, M: Mixer, S: ActuatorSanitizer>
             .update_command_status(command_age_ms, self.cfg.command_timeout_ms);
 
         // 4a. Terminal release (LLR-FLT-209): command staleness is
-        //     recoverable and SHALL NOT be latched. A Direct terminal
-        //     that engaged for command loss releases in the same cycle
-        //     command recency is restored; the cascade resumes flying
-        //     the live command. A commanded land (TerminalCause::
-        //     Commanded) stays latched, and Backup only releases via
-        //     ground_reset.
-        if self.state.control_law == ControlLawV1::Direct
-            && self.state.terminal_cause == TerminalCause::CommandLoss
-            && self
-                .state
-                .checks
-                .in_flight
-                .current
-                .contains(crate::checks::InFlightFlags::COMMAND_RECENT)
-        {
-            self.state.control_law = ControlLawV1::Primary;
-            self.state.terminal_cause = TerminalCause::None;
-            // Restored authority means restored control objective; the
-            // terminal's accumulated integrators must not leak into the
-            // resumed law (LLR-CTL-101).
-            self.pipeline.controller.reset(&mut self.state.controller);
-        }
+        //     recoverable and SHALL NOT be latched unless another Alternate
+        //     degradation is active (spec §21 invariant 5).
+        self.release_recoverable_terminal();
 
-        // 4. Handle degradation
-        // Timing violations are reported externally via report_timing_violation()
-        let degradation =
-            if self.state.timing_stats.consecutive_violations >= TIMING_VIOLATION_THRESHOLD {
-                // Persistent timing violation → degrade to Alternate
-                self.handle_degradation(DegradationReason::TimingViolation, timestamp)
-            } else if let Some(reason) = self.state.checks.in_flight.get_degradation_trigger() {
-                self.handle_degradation(reason, timestamp)
-            } else {
-                None
-            };
+        // 4. Handle degradation across all active triggers in severity order.
+        let degradation = self.evaluate_in_flight_degradations(timestamp);
 
         // 5. Envelope Protection
         use crate::control::envelope::EnvelopeProtector;
@@ -354,11 +326,14 @@ impl<E: Estimator, V: VehicleController, M: Mixer, S: ActuatorSanitizer>
                 )
             }
         };
-        let capability_refused = matches!(mode_entry, ModeEntryDecision::Unsupported { .. });
-        if capability_refused {
+        let mode_refused = matches!(
+            mode_entry,
+            ModeEntryDecision::Unsupported { .. } | ModeEntryDecision::Refused { .. }
+        );
+        if mode_refused {
             self.pipeline.controller.reset(&mut self.state.controller);
         }
-        let safe_control = self.state.control_law == ControlLawV1::Backup || capability_refused;
+        let safe_control = self.state.control_law == ControlLawV1::Backup || mode_refused;
 
         // 6b. Control Step
         // `Backup` is the motors-off last resort: reserved for cases
@@ -436,17 +411,33 @@ impl<E: Estimator, V: VehicleController, M: Mixer, S: ActuatorSanitizer>
                 &mut self.state.fallback,
             )
         };
-
-        // 9. Slew limit (DRQ-FLT-001 / DRQ-MORPH-001). Applied after
-        //    sanitization so both controller-bumps and sanitizer-
-        //    induced bumps respect the per-cycle delta limit. Disabled
-        //    per-channel when `slew_limit_per_cycle[i] <= 0`, so
-        //    airframes that don't opt in see no behavior change.
-        crate::kernel::slew::apply_slew_limit(
-            &mut actuator_cmd,
-            &previous_outputs,
-            &self.cfg.slew_limit_per_cycle,
-        );
+        if sanitize_report.any_fallback || sanitize_report.consecutive_fallback_limit_exceeded {
+            self.state.faults.insert(FaultFlags::ACTUATOR_FALLBACK);
+        }
+        if sanitize_report.consecutive_fallback_limit_exceeded
+            && self.state.control_law == ControlLawV1::Primary
+        {
+            self.state.control_law = ControlLawV1::Alternate;
+        }
+        if sanitize_report.critical_failure {
+            self.state
+                .faults
+                .insert(FaultFlags::ACTUATOR_NUMERIC | FaultFlags::NUMERIC_ERROR);
+            self.check_critical_faults();
+            actuator_cmd.outputs = self.cfg.safe_output;
+            actuator_cmd.sanitized = true;
+        } else {
+            // 9. Slew limit (DRQ-FLT-001 / DRQ-MORPH-001). Applied after
+            //    sanitization so both controller-bumps and sanitizer-
+            //    induced bumps respect the per-cycle delta limit. Disabled
+            //    per-channel when `slew_limit_per_cycle[i] <= 0`, so
+            //    airframes that don't opt in see no behavior change.
+            crate::kernel::slew::apply_slew_limit(
+                &mut actuator_cmd,
+                &previous_outputs,
+                &self.cfg.slew_limit_per_cycle,
+            );
+        }
 
         // 10. Record the final commanded outputs (post-slew). This is
         //     what next cycle's `previous_outputs` will read.

@@ -137,6 +137,13 @@ impl<const N: usize, const FRAME_SIZE: usize> TelemetryQueue<N, FRAME_SIZE> {
     /// - WCET: O(1), compile-time constant
     /// - Errors: None (infallible)
     pub const fn new() -> Self {
+        const {
+            assert!(N > 0, "TelemetryQueue capacity N must be greater than zero");
+            assert!(
+                FRAME_SIZE <= u16::MAX as usize,
+                "TelemetryQueue FRAME_SIZE must fit in u16"
+            );
+        }
         Self {
             frames: [[0u8; FRAME_SIZE]; N],
             lens: [0; N],

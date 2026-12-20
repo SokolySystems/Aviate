@@ -82,11 +82,14 @@ impl RunnerHealth {
 
     /// Update link_ok based on command timeout (wrapping-safe)
     ///
+    /// Never reports `true` before any valid command has been received.
+    ///
     /// # Arguments
     ///
     /// * `now_us` - Current time in microseconds
     pub fn update_link_status(&mut self, now_us: u64) {
-        self.link_ok = now_us.wrapping_sub(self.last_cmd_time_us) < LINK_TIMEOUT_US;
+        self.link_ok =
+            self.ever_received && now_us.wrapping_sub(self.last_cmd_time_us) < LINK_TIMEOUT_US;
     }
 
     /// Record that a valid command was received
@@ -315,6 +318,7 @@ where
     /// }
     /// ```
     pub fn run(&mut self, period_us: u32) -> ! {
+        let period_us = period_us.max(1);
         let mut next_tick = self.time.now_us();
 
         loop {
@@ -339,9 +343,12 @@ where
 
                 steps += 1;
                 if steps >= MAX_CATCH_UP {
-                    // Resync to now and record overrun
-                    self.health.overrun_count = self.health.overrun_count.saturating_add(1);
-                    next_tick = now;
+                    let now_after = self.time.now_us();
+                    if (now_after.wrapping_sub(next_tick) as i64) >= 0 {
+                        // Resync to current time only when a 4th tick is already overdue.
+                        self.health.overrun_count = self.health.overrun_count.saturating_add(1);
+                        next_tick = now_after;
+                    }
                     break;
                 }
             }
@@ -425,6 +432,15 @@ mod tests {
 
         // Update way after wrap (beyond timeout)
         health.update_link_status(LINK_TIMEOUT_US + 100);
+        assert!(!health.link_ok);
+    }
+
+    #[test]
+    fn test_runner_health_does_not_claim_link_ok_before_first_command() {
+        let mut health = RunnerHealth::new();
+        health.update_link_status(0);
+        assert!(!health.link_ok);
+        health.update_link_status(500_000);
         assert!(!health.link_ok);
     }
 }

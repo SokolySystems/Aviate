@@ -105,7 +105,7 @@ where
         let mut sensors = self.sensor_cache.to_sensor_set(Some(geomag));
         sensors.actuator_authority = self.actuator_authority;
 
-        if !self.kernel.is_ready() {
+        if !self.kernel.is_armed() {
             let ts = Timestamp {
                 ticks: time_us,
                 source: CoreTimeSource::Internal,
@@ -129,6 +129,7 @@ where
         if flight_cmd.setpoint.airspeed.is_none() {
             flight_cmd.setpoint.airspeed = self.endpoint.airspeed_target().map(MetersPerSecond);
         }
+        let state_before_update = self.kernel.state.init_state;
         let result = self.kernel.update(
             ChannelId(0),
             time_delta,
@@ -138,6 +139,15 @@ where
             &ActuatorState::default(),
             None,
         );
+        let state_after_update = self.kernel.state.init_state;
+        if state_after_update != state_before_update {
+            self.endpoint
+                .set_system_status(init_state_to_mav_state(state_after_update));
+            if !self.is_armed() {
+                self.board_hal.disarm();
+                self.endpoint.set_armed(false);
+            }
+        }
         self.last_effective_command = result.effective_command;
         self.board_hal.write(&result.actuator);
 
